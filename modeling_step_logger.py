@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-モデリング操作記録 (Modeling Step Logger) v2.0.1
+モデリング操作記録 (Modeling Step Logger) v2.1.0
 
 卒業研究用の記録アドオン（Blender 4.5 LTS 用）。
 Blender の操作を「形を変える・面を増やす・滑らかにする・その他」の4つに分けて、
@@ -11,8 +11,16 @@ Blender の操作を「形を変える・面を増やす・滑らかにする・
   - キーを押してから確定までのあいだ（G・R・S・E・I・ループカット・ベベルなど）を測る
   - 確定のあと、左下のパネルやモディファイア・マテリアルの欄でその操作の数字を直したら、
     直し終わった時刻まで時間をのばす（次の操作をした時点で確定）
-  - 「その他」の時間 ＝ 制作時間 − 3種類の時間（選ぶ・視点・考える時間など）
+  - 「その他」の時間 ＝ 制作時間 − 3種類の時間
   - 操作ログには「開始・確定・最後に直した」の3つの時刻を残す
+
+■ 「その他」の内訳（v2.1）
+  - 回す・ズーム / 平行移動：3D画面の「向き・距離・位置」を0.1秒ごとに確かめ、
+    変わっている間を時間として測る（0.5秒以内の続けての動きは1回にまとめる）。
+    3種類の操作の時間と重なる部分は、その操作のほうに入れる
+  - 選択：回数（ボックス選択などは時間も）
+  - 切り替え・整理：選択以外の「その他」の操作（モード切り替え・削除・マージなど）の回数
+  - 操作の合間 ＝ 制作時間 −（3種類 ＋ 回す・ズーム ＋ 平行移動 ＋ 選択の時間）
 
 ■ 出力（作業中のファイルと同じ場所の「操作記録」フォルダ）
   - まとめ.csv       記録1回につき1行。「グラフに使う」を × にするとグラフから外れる
@@ -23,7 +31,7 @@ Blender の操作を「形を変える・面を増やす・滑らかにする・
 bl_info = {
     "name": "モデリング操作記録 (Modeling Step Logger)",
     "author": "Igi Misato",
-    "version": (2, 0, 1),
+    "version": (2, 1, 0),
     "blender": (4, 2, 0),
     "location": "3Dビューポート > サイドバー(N) > 操作記録",
     "description": "操作を4つに分けて時間と回数を記録し、グラフで比べる",
@@ -46,10 +54,11 @@ from bpy.app.handlers import persistent
 from bpy.app.translations import pgettext_iface
 from bpy.props import EnumProperty, IntProperty, StringProperty
 
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 POLL_INTERVAL = 0.1   # 確認の間隔（秒）
 SETTLE_TIME = 1.0     # 数字の変更が、この秒数落ち着いたら確定する
 MODAL_LINK = 0.35     # 動かす操作が終わってから、この秒数以内に記録された操作をつなげる
+VIEW_LINK = 0.5       # 画面の動きが止まってから、この秒数以内にまた動いたら同じ1回とする
 
 METHOD_ITEMS = [
     ("EXTRUDE", "①円から押し出し", ""),
@@ -69,6 +78,24 @@ PART_KEYS = [k for k, _, _ in PART_ITEMS]
 SHAPE, FACES, SMOOTH, OTHER = "形を変える", "面を増やす", "滑らかにする", "その他"
 CATS = [SHAPE, FACES, SMOOTH, OTHER]
 TIMED = [SHAPE, FACES, SMOOTH]
+
+# 「その他」の内訳
+ORBIT, ZOOM, PAN = "回す", "ズーム", "平行移動"
+VIEWZ = "回す・ズーム"
+SELECT, SWITCH, GAP = "選択", "切り替え・整理", "操作の合間"
+VIEW_OP_ID = "視点の操作"
+SELECT_EXTRA = {"MESH_OT_loop_select", "MESH_OT_edgering_select", "MESH_OT_shortest_path_pick",
+                "OUTLINER_OT_item_activate", "MESH_OT_select_similar", "MESH_OT_select_linked_pick"}
+NOT_SELECT = {"MESH_OT_select_mode"}   # 頂点・辺・面の切り替えは「切り替え・整理」
+
+
+def other_sub(idname):
+    if idname in NOT_SELECT:
+        return SWITCH
+    if idname in SELECT_EXTRA or "_OT_select" in idname:
+        return SELECT
+    return SWITCH
+
 
 # ---------------------------------------------------------------- 操作の分け方
 
@@ -168,6 +195,9 @@ class _State:
     undo_sig = None
     undo_props = None
     message = ""
+    views = []            # 画面の動き {start, end, kind, part}
+    view_prev = {}
+    view_seg = None
 
 
 S = _State()
@@ -340,7 +370,8 @@ def _active_modal_ids():
 def _add_event(idname, name, cat, start, confirm, props=None, name_en=""):
     ev = {"start": start, "confirm": confirm, "end": confirm, "part": S.part, "cat": cat,
           "name": name, "name_en": name_en or name, "id": idname, "count": 1, "adjust": 0,
-          "mod_type": (props or {}).get("type", "") if idname == "OBJECT_OT_modifier_add" else ""}
+          "mod_type": (props or {}).get("type", "") if idname == "OBJECT_OT_modifier_add" else "",
+          "sub": other_sub(idname) if cat == OTHER else ""}
     S.events.append(ev)
     if idname not in NON_BREAKING_IDS:
         S.last_event = ev
@@ -384,8 +415,72 @@ def _track_modal(now):
     return bool(active)
 
 
+def _view_state():
+    """3D画面ごとの (向き, 距離, 位置)。"""
+    out = {}
+    try:
+        for window in bpy.context.window_manager.windows:
+            for area in window.screen.areas:
+                if area.type != "VIEW_3D":
+                    continue
+                r3d = getattr(area.spaces.active, "region_3d", None)
+                if r3d is None:
+                    continue
+                out[area.as_pointer()] = (tuple(r3d.view_rotation), float(r3d.view_distance),
+                                          tuple(r3d.view_location), r3d.view_perspective)
+    except Exception:
+        pass
+    return out
+
+
+def _view_kind(prev, cur):
+    """前の確認から画面がどう動いたか：回す / ズーム / 平行移動 / None。"""
+    kind = None
+    for key, (rot, dist, loc, persp) in cur.items():
+        old = prev.get(key)
+        if old is None:
+            continue
+        if persp != old[3] or max(abs(a - b) for a, b in zip(rot, old[0])) > 1e-5:
+            return ORBIT
+        if abs(dist - old[1]) > 1e-5 * max(1.0, abs(dist)):
+            kind = ZOOM
+        elif kind is None and max(abs(a - b) for a, b in zip(loc, old[2])) > 1e-6:
+            kind = PAN
+    return kind
+
+
+def _close_view():
+    seg = S.view_seg
+    if seg is not None:
+        S.views.append({"start": round(seg["start"], 2), "end": round(seg["last"], 2),
+                        "kind": seg["kind"], "part": seg["part"]})
+    S.view_seg = None
+
+
+def _track_view(now, busy):
+    cur = _view_state()
+    kind = _view_kind(S.view_prev, cur)
+    S.view_prev = cur
+    seg = S.view_seg
+    if busy:
+        _close_view()   # 押し出しなどの途中の動きは、その操作の時間に入る
+        return
+    if kind is not None:
+        if seg is not None and seg["kind"] == kind and now - seg["last"] <= VIEW_LINK + POLL_INTERVAL / 2:
+            seg["last"] = now
+        else:
+            _close_view()
+            S.view_seg = {"kind": kind, "start": max(0.0, now - POLL_INTERVAL), "last": now, "part": S.part}
+    elif seg is not None and now - seg["last"] > VIEW_LINK + POLL_INTERVAL / 2:
+        _close_view()
+
+
 def _check():
     now = _elapsed()
+    try:
+        _track_view(now, bool(_active_modal_ids()))
+    except Exception:
+        pass
     if S.pending_undos:
         _resolve_undo()
         return
@@ -593,6 +688,57 @@ def _totals(events, parts=None):
     return t, n
 
 
+def _merge(intervals):
+    out = []
+    for a, b in sorted(intervals):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _outside(a, b, merged):
+    """区間 a〜b のうち、merged（3種類の操作の時間）と重ならない長さ。"""
+    length = max(0.0, b - a)
+    for x, y in merged:
+        length -= max(0.0, min(b, y) - max(a, x))
+    return max(0.0, length)
+
+
+def _breakdown(events, views, total, parts=None):
+    """「その他」の内訳。時間は3種類の操作と重ならない部分だけ数える。"""
+    evs = [e for e in events if parts is None or e["part"] in parts]
+    vws = [v for v in views if parts is None or v["part"] in parts]
+    merged = _merge([(e["start"], e["end"]) for e in evs if e["cat"] in TIMED])
+    out = {k: 0.0 for k in (ORBIT, ZOOM, PAN, SELECT)}
+    cnt = {k: 0 for k in (ORBIT, ZOOM, PAN, SELECT, SWITCH)}
+    for v in vws:
+        out[v["kind"]] += _outside(v["start"], v["end"], merged)
+        cnt[v["kind"]] += 1
+    for e in evs:
+        if e["cat"] != OTHER:
+            continue
+        cnt[e["sub"]] += e["count"]
+        if e["sub"] == SELECT:
+            out[SELECT] += _outside(e["start"], e["confirm"], merged)
+    timed = sum(max(0.0, e["end"] - e["start"]) for e in evs if e["cat"] in TIMED)
+    gap = max(0.0, total - timed - out[ORBIT] - out[ZOOM] - out[PAN] - out[SELECT])
+    return {
+        f"{VIEWZ}の時間(秒)": out[ORBIT] + out[ZOOM], f"{VIEWZ}の回数": cnt[ORBIT] + cnt[ZOOM],
+        f"うち{ORBIT}の時間(秒)": out[ORBIT], f"うち{ORBIT}の回数": cnt[ORBIT],
+        f"うち{ZOOM}の時間(秒)": out[ZOOM], f"うち{ZOOM}の回数": cnt[ZOOM],
+        f"{PAN}の時間(秒)": out[PAN], f"{PAN}の回数": cnt[PAN],
+        f"{SELECT}の時間(秒)": out[SELECT], f"{SELECT}の回数": cnt[SELECT],
+        f"{SWITCH}の回数": cnt[SWITCH], f"{GAP}の時間(秒)": gap,
+    }
+
+
+BREAK_COLS = [f"{VIEWZ}の時間(秒)", f"{VIEWZ}の回数", f"うち{ORBIT}の時間(秒)", f"うち{ORBIT}の回数",
+              f"うち{ZOOM}の時間(秒)", f"うち{ZOOM}の回数", f"{PAN}の時間(秒)", f"{PAN}の回数",
+              f"{SELECT}の時間(秒)", f"{SELECT}の回数", f"{SWITCH}の回数", f"{GAP}の時間(秒)"]
+
+
 def _live_totals():
     t, n = _totals(S.events)
     total = _elapsed()
@@ -694,6 +840,7 @@ def _summary_header():
         for c in CATS:
             head += [f"{p}_{c}の時間(秒)", f"{p}_{c}の回数"]
     head += ["面数", "部品の数", "穴の数", "高さ(mm)", "直径(mm)", "操作ログファイル", "ツールの版"]
+    head += BREAK_COLS   # v2.1 で後ろに足した列
     return head
 
 
@@ -719,6 +866,18 @@ def _write_summary(values):
             first = next(csv.reader(io.StringIO(text)), [])
         except Exception:
             first, enc = [], "utf-8"
+        base = [h for h in header if h not in BREAK_COLS]
+        if set(base) <= set(first) and not set(header) <= set(first):
+            # v2.0 のまとめ.csv：今までの行はそのままにして、後ろに内訳の列を足す
+            try:
+                rows = list(csv.reader(io.StringIO(text)))
+                first = rows[0] + [h for h in BREAK_COLS if h not in rows[0]]
+                rows[0] = first
+                with open(path, "w", newline="", encoding="cp932" if enc == "cp932" else "utf-8-sig") as f:
+                    csv.writer(f).writerows(rows)
+                msg = "まとめ.csvに「その他の内訳」の列を足しました（前の記録の内訳は空欄です）"
+            except Exception as exc:
+                msg = f"まとめ.csvに列を足せませんでした（Excelで開いていませんか？）：{exc}"
         if not set(header) <= set(first):
             # 前の版（v1）のまとめ.csv は、名前を変えて残す
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -727,7 +886,7 @@ def _write_summary(values):
             msg = f"前の版のまとめ.csvを「{os.path.basename(keep)}」に名前を変えて残しました"
         else:
             header = first
-            if enc == "cp932":
+            if enc == "cp932" and not msg:
                 msg = "まとめ.csvが日本語の文字コード(Shift_JIS)で保存されていたので、そのまま書き足しました"
     row = [values.get(h, "") for h in header]
     try:
@@ -751,13 +910,15 @@ def _write_summary(values):
 
 
 LOG_HEADER = ["番号", "開始(秒)", "確定(秒)", "最後に直した(秒)", "時間(秒)", "作業部分", "区分",
-              "操作", "操作ID", "数字の直し(回)", "回数に数える", "操作(英語)"]
+              "操作", "操作ID", "数字の直し(回)", "回数に数える", "操作(英語)", "その他の内訳"]
+VIEW_EN = {ORBIT: "Orbit", ZOOM: "Zoom", PAN: "Pan"}
 
 
 def _write_log(total):
     path = os.path.join(S.out_dir, S.log_name)
     rows = []
-    items = [("ev", e["start"], e) for e in S.events] + [("rec", r["t"], r) for r in S.records]
+    items = ([("ev", e["start"], e) for e in S.events] + [("rec", r["t"], r) for r in S.records]
+             + [("view", v["start"], v) for v in S.views])
     items.sort(key=lambda x: x[1])
     n = 0
     for kind, _t, item in items:
@@ -766,9 +927,14 @@ def _write_log(total):
             dur = round(item["end"] - item["start"], 2) if item["cat"] in TIMED else ""
             rows.append([n, round(item["start"], 2), round(item["confirm"], 2), round(item["end"], 2), dur,
                          PART_LABELS[item["part"]], item["cat"], item["name"], item["id"],
-                         item["adjust"], item["count"], item["name_en"]])
+                         item["adjust"], item["count"], item["name_en"], item.get("sub", "")])
+        elif kind == "view":
+            sub = PAN if item["kind"] == PAN else VIEWZ
+            rows.append([n, item["start"], item["end"], item["end"], round(item["end"] - item["start"], 2),
+                         PART_LABELS[item["part"]], OTHER, item["kind"], VIEW_OP_ID, 0, 0,
+                         VIEW_EN[item["kind"]], sub])
         else:
-            rows.append([n, round(item["t"], 2), "", "", "", "", "記録", item["what"], "", "", 0, ""])
+            rows.append([n, round(item["t"], 2), "", "", "", "", "記録", item["what"], "", "", 0, "", ""])
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(LOG_HEADER)
@@ -819,6 +985,8 @@ def _start(context):
     S.undo = S.pending_undos = 0
     S.modal_ignore = set(_modal_ids())
     S.modal_start = S.modal_last = None
+    S.views, S.view_seg = [], None
+    S.view_prev = _view_state()
     S.message = ""
     S.out_dir = _output_dir()
     stamp = S.start_dt.strftime("%Y%m%d_%H%M%S")
@@ -846,6 +1014,7 @@ def _finish(note_suffix="", context=None):
     _close_part_time()
     S.running = False
     total = _elapsed()
+    _close_view()
     for handlers, func in ((bpy.app.handlers.undo_post, _on_undo),
                            (bpy.app.handlers.redo_post, _on_redo)):
         if func in handlers:
@@ -875,6 +1044,8 @@ def _finish(note_suffix="", context=None):
         v[f"{p}の時間(秒)"] = round(pt, 2)
         for c in CATS:
             v[f"{p}_{c}の時間(秒)"], v[f"{p}_{c}の回数"] = round(tt[c], 2), nn[c]
+    for key, val in _breakdown(S.events, S.views, total).items():
+        v[key] = round(val, 2) if isinstance(val, float) else val
     v.update({"面数": stats["faces"], "部品の数": stats["islands"], "穴の数": stats["holes"],
               "高さ(mm)": stats["height"], "直径(mm)": stats["diameter"],
               "操作ログファイル": S.log_name, "ツールの版": VERSION})
@@ -969,6 +1140,7 @@ body.dragging .viz-root{outline:2px dashed var(--olive);outline-offset:-10px}
 .note{font-size:11.5px;color:var(--ink-3);margin:10px 0 0}
 tr.group td{color:var(--ink);font-weight:700;padding-top:16px;border-bottom:1px solid var(--line)}
 .empty{color:var(--ink-3);font-size:13px;padding:28px 0;text-align:center}
+:root{--b1:#a9a69c;--hat1:#e9e7e1;--hat2:#b5b2a8}
 svg text{fill:var(--ink-3);font-size:11.5px;font-family:inherit}
 svg .val{fill:var(--ink);font-size:12px;font-weight:700}
 svg .cat{fill:var(--ink);font-size:12.5px;font-weight:700}
@@ -1007,7 +1179,8 @@ td.k{color:var(--ink-2)}
   <div class="card wide"><div class="head"><div><div class="no">01</div><h2 data-t="g1"></h2><p class="desc" data-t="g1d"></p></div><span class="pill sm" id="o1"></span></div><div id="g1"></div></div>
   <div class="card wide"><div class="head"><div><div class="no">02</div><h2 data-t="g2"></h2><p class="desc" data-t="g2d"></p></div><span class="pill sm" id="o2"></span></div><div id="g2"></div></div>
   <div class="card wide"><div class="head"><div><div class="no">03</div><h2 data-t="g3"></h2><p class="desc" id="s3"></p></div><span class="pill sm" id="o3"></span></div><div id="g3"></div></div>
-  <div class="card wide"><div class="no">04</div><h2 data-t="g4"></h2><p class="desc" data-t="g4d"></p><div id="g4"></div></div>
+  <div class="card wide"><div class="head"><div><div class="no">04</div><h2 data-t="g5"></h2><p class="desc" id="s5"></p></div><span class="pill sm" id="o5"></span></div><div id="g5"></div><p class="note" id="n5"></p></div>
+  <div class="card wide"><div class="no">05</div><h2 data-t="g4"></h2><p class="desc" data-t="g4d"></p><div id="g4"></div></div>
   <div class="card wide"><h2 data-t="tbl"></h2><div class="tbl num" id="tbl"></div></div>
   <div class="card wide"><h2 data-t="oth"></h2><p class="desc" id="osub"></p><div class="tbl num" id="other"></div></div>
 </div>
@@ -1025,6 +1198,10 @@ const I18N = {
     g3:"合計時間の比較", g3all:"棒の高さ＝制作時間の合計（分）。色は作業の種類の内訳", g3oth:"棒の高さ＝3種類（形を変える・面を増やす・滑らかにする）の時間の合計（分）。その他は含まない",
     showOther:"その他も表示", hideOther:"3種類だけ", tabAll:"全体", tabOther:"3種類の合計",
     perGroup:"1回あたりの時間（目安）", perNote:"※ 1回あたりの時間＝時間 ÷ 回数。押した瞬間に終わって数字も直していない操作（0秒）は除いています。操作によって1回の重さが違うため、手法どうしの比較ではなく、同じ人の慣れや初心者とプロの差を見る目安です。", g4:"時系列", g4d:"制作の始めから終わりまで、どの種類の操作をしていたか（横軸：分）",
+    g5:"「その他」の内訳", g5t:"「その他」の時間を、何に使っていたかで分ける（縦の目盛りは3つの手法で共通・分）", g5n:"「その他」に入った操作の回数（縦の目盛りは3つの手法で共通・回）",
+    n5t:"斜線の「操作の合間」は、制作時間から測れた時間（3種類・回す・ズーム・平行移動・選択）を引いた残りです。切り替え・整理と取り消しは一瞬で終わるため、時間には出さず「回数」で表示します。",
+    n5n:"回す・ズームと平行移動は、0.5秒以内の続けての動きを1回として数えます。", tabTime:"時間", tabCount:"回数",
+    noBr:"内訳なし（v2.1より前の記録）", brPart:"内訳は、上の「部分」で「全体」を選んだときに表示されます", brGroup:"「その他」の内訳",
     tbl:"数字の表", oth:"「その他」に入った操作", othd:"区分の入れ間違いがないかの確認用", sum:"（記録の合計）",
     part:"部分", view:"表示", kind:"①②に出す種類", author:"制作者", avg:"平均", trial:n=>`試行${n}`,
     all:"すべて", three:"3種類だけ", h1all:"棒の高さ＝制作時間の合計（分）", h2all:"棒の高さ＝操作回数の合計（回）",
@@ -1041,6 +1218,10 @@ const I18N = {
     g3:"Total time comparison", g3all:"Bar height = total production time (min), colored by operation type", g3oth:"Bar height = total time of the three operation types (min), excluding Other",
     showOther:"Include Other", hideOther:"Three types", tabAll:"Overall", tabOther:"Three types",
     perGroup:"Time per operation (reference)", perNote:"* Time per operation = time ÷ count, excluding instant operations with no value edits (0 s). Because operations differ in weight, use this to compare a person’s proficiency (e.g., novice vs. expert) rather than methods.", g4:"Timeline", g4d:"Which type of operation was performed from start to finish (x-axis: min)",
+    g5:"Breakdown of “Other”", g5t:"What the “Other” time was spent on (shared y-axis across methods, min)", g5n:"Number of “Other” operations by kind (shared y-axis)",
+    n5t:"The hatched “Between operations” bar is the remainder: production time minus measured time (three types, orbit & zoom, pan, select). Mode & cleanup and undo are instant, so they are shown as counts only.",
+    n5n:"For orbit & zoom and pan, consecutive movements within 0.5 s count as one.", tabTime:"Time", tabCount:"Count",
+    noBr:"No breakdown (recorded before v2.1)", brPart:"The breakdown is shown when “Part” is set to Overall", brGroup:"Breakdown of “Other”",
     tbl:"Data table", oth:"Operations classified as “Other”", othd:"For checking the classification", sum:" (total of records)",
     part:"Part", view:"View", kind:"Types in 01–02", author:"Modeler", avg:"Average", trial:n=>`Trial ${n}`,
     all:"All", three:"Three types", h1all:"Bar height = total production time (min)", h2all:"Bar height = total number of operations",
@@ -1056,6 +1237,7 @@ const NAMES = {
   method:{ "①円から押し出し":"① Extrude & Solidify", "②回転体":"② Spin", "③円柱をくぼませる":"③ Inset & Extrude", "その他":"Other" },
   cat:{ "形を変える":"Transform", "面を増やす":"Add Geometry", "滑らかにする":"Smooth", "その他":"Other" },
   part:{ "全体":"Overall", "本体":"Body", "取手":"Handle", "つなぎ・全体":"Joining" },
+  br:{ "回す・ズーム":"Orbit & Zoom", "うち回す":"  of which orbit", "うちズーム":"  of which zoom", "平行移動":"Pan", "選択":"Select", "切り替え・整理":"Mode & Cleanup", "取り消し":"Undo", "操作の合間":"Between operations" },
 };
 let lang = "ja";
 try { lang = localStorage.getItem("mslog_lang") || "ja"; } catch(e){}
@@ -1099,6 +1281,11 @@ function addFolder(summaryText, logs, folder){
     const rec = { key, date:r["記録日時"], author:r["制作者"]||"—", method:r["手法"]||"その他", trial:parseInt(r["試行番号"])||0,
       use:!excluded(r["グラフに使う"]), undo:num(r["取り消し回数"]), faces:r["面数"], islands:r["部品の数"], height:r["高さ(mm)"], diameter:r["直径(mm)"],
       logKey: folder+"/"+(r["操作ログファイル"]||"").normalize("NFC"), parts:{} };
+    rec.br = (r["回す・ズームの時間(秒)"]??"")!=="" ? {
+      t:{ "回す・ズーム":num(r["回す・ズームの時間(秒)"]), "うち回す":num(r["うち回すの時間(秒)"]), "うちズーム":num(r["うちズームの時間(秒)"]),
+          "平行移動":num(r["平行移動の時間(秒)"]), "選択":num(r["選択の時間(秒)"]), "操作の合間":num(r["操作の合間の時間(秒)"]) },
+      n:{ "回す・ズーム":num(r["回す・ズームの回数"]), "うち回す":num(r["うち回すの回数"]), "うちズーム":num(r["うちズームの回数"]),
+          "平行移動":num(r["平行移動の回数"]), "選択":num(r["選択の回数"]), "切り替え・整理":num(r["切り替え・整理の回数"]), "取り消し":num(r["取り消し回数"]) } } : null;
     rec.parts["全体"] = { time:num(r["制作時間(秒)"]), t:K.map(k=>num(r[k+"の時間(秒)"])), n:K.map(k=>num(r[k+"の回数"])) };
     for(const p of PARTS.slice(1)) rec.parts[p] = { time:num(r[p+"の時間(秒)"]), t:K.map(k=>num(r[p+"_"+k+"の時間(秒)"])), n:K.map(k=>num(r[p+"_"+k+"の回数"])) };
     const i = store.recs.findIndex(x=>x.key===key);
@@ -1144,7 +1331,7 @@ document.addEventListener("drop",async e=>{
 document.getElementById("pick").addEventListener("change",e=>loadFiles([...e.target.files]));
 
 // ---------------------------------------------------------------- 切り替え
-const sel = { part:"全体", view:"平均", author:null, other1:false, other2:false, tab3:"all" };
+const sel = { part:"全体", view:"平均", author:null, other1:false, other2:false, tab3:"all", tab5:"time" };
 function pill(label, key, options){
   const wrap=document.createElement("div"); wrap.className="f";
   wrap.innerHTML=`<span class="lab">${label}</span>`;
@@ -1177,12 +1364,14 @@ function pick(method){
   if(sel.view==="平均"){
     if(!rs.length) return null;
     const avg=f=>rs.reduce((s,r)=>s+f(r),0)/rs.length;
-    return { n:rs.length, recs:rs, time:avg(r=>r.parts[p].time), t:K.map((_,i)=>avg(r=>r.parts[p].t[i])), c:K.map((_,i)=>avg(r=>r.parts[p].n[i])),
+    const withBr=rs.filter(r=>r.br); let br=null;
+    if(withBr.length){ br={t:{},n:{}}; for(const side of ["t","n"]) for(const k of Object.keys(withBr[0].br[side])) br[side][k]=withBr.reduce((s,r)=>s+r.br[side][k],0)/withBr.length; }
+    return { br, n:rs.length, recs:rs, time:avg(r=>r.parts[p].time), t:K.map((_,i)=>avg(r=>r.parts[p].t[i])), c:K.map((_,i)=>avg(r=>r.parts[p].n[i])),
       undo:avg(r=>r.undo), faces:avg(r=>num(r.faces)), islands:avg(r=>num(r.islands)), height:avg(r=>num(r.height)), diameter:avg(r=>num(r.diameter)) };
   }
   const r=rs.filter(r=>r.trial===sel.view).sort((x,y)=>String(y.date).localeCompare(String(x.date)))[0]; if(!r) return null;
   const q=r.parts[p];
-  return { n:1, recs:[r], rec:r, time:q.time, t:q.t, c:q.n, undo:r.undo, faces:num(r.faces), islands:num(r.islands), height:num(r.height), diameter:num(r.diameter) };
+  return { br:r.br, n:1, recs:[r], rec:r, time:q.time, t:q.t, c:q.n, undo:r.undo, faces:num(r.faces), islands:num(r.islands), height:num(r.height), diameter:num(r.diameter) };
 }
 
 // ---------------------------------------------------------------- 描画の道具
@@ -1297,6 +1486,50 @@ function perOpValues(v){
   return [0,1,2].map(k=>v.c[k]>0? v.t[k]/v.c[k] : null);
 }
 
+// 04 「その他」の内訳
+const BR_T = ["回す・ズーム","平行移動","選択","操作の合間"];
+const BR_N = ["回す・ズーム","平行移動","選択","切り替え・整理","取り消し"];
+const brName = k => lang==="en" ? NAMES.br[k] : k;
+function breakdown(){
+  const id="g5", isT = sel.tab5==="time";
+  document.getElementById("s5").textContent = isT? L().g5t : L().g5n;
+  document.getElementById("n5").textContent = isT? L().n5t : L().n5n;
+  if(sel.part!=="全体") return empty(id,L().brPart);
+  const ms=methods(); const vals=ms.map(m=>pick(m));
+  if(vals.every(v=>!v)) return empty(id,L().noRec);
+  const ks = isT? BR_T : BR_N;
+  const get=(v,k)=> isT? v.br.t[k] : v.br.n[k];
+  const maxRaw=Math.max(isT?60:5, ...vals.filter(v=>v&&v.br).flatMap(v=>ks.map(k=>get(v,k))));
+  const step=isT? Math.max(60,niceStep(maxRaw/60,4)*60) : niceStep(maxRaw,4);
+  const max=Math.ceil(maxRaw*1.12/step)*step;
+  const W=1100,H=300,Lp=40,B=44,top=40; const box=document.getElementById(id); box.innerHTML="";
+  const svg=el("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",role:"img"},box);
+  const defs=el("defs",{},svg); const pat=el("pattern",{id:"hat5",width:7,height:7,patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)"},defs);
+  el("rect",{width:7,height:7,fill:"var(--hat1)"},pat); el("line",{x1:0,y1:0,x2:0,y2:7,stroke:"var(--hat2)","stroke-width":3},pat);
+  const y=v=>top+(H-top-B)*(1-v/max);
+  const pw=(W-Lp)/ms.length, gap=28;
+  for(let v=0;v<=max+1e-9;v+=step){
+    el("text",{x:Lp-8,y:y(v)+4,"text-anchor":"end",class:"num"},svg).textContent=isT?Math.round(v/60*10)/10:Math.round(v*10)/10;
+    ms.forEach((_,i)=>el("line",{x1:Lp+i*pw+(i?gap/2:0),x2:Lp+(i+1)*pw-gap/2,y1:y(v),y2:y(v),stroke:v===0?"var(--line)":"var(--grid)"},svg));
+  }
+  const lab = isT?fmt:fmtN;
+  vals.forEach((v,i)=>{
+    const x0=Lp+i*pw+(i?gap/2:0), w=pw-gap/2-(i?gap/2:0);
+    el("text",{x:x0+w/2,y:16,"text-anchor":"middle",class:"cat"},svg).textContent=nm("method",ms[i]);
+    if(!v){ el("text",{x:x0+w/2,y:y(0)-10,"text-anchor":"middle"},svg).textContent=L().none; return; }
+    if(!v.br){ el("text",{x:x0+w/2,y:y(0)-10,"text-anchor":"middle"},svg).textContent=L().noBr; return; }
+    const slot=w/ks.length, bw=Math.min(54,slot*0.6);
+    ks.forEach((k,j)=>{ const val=get(v,k), x=x0+j*slot+(slot-bw)/2, fill=(isT&&k==="操作の合間")?"url(#hat5)":"var(--b1)";
+      const r=el("rect",{x,y:y(val),width:bw,height:Math.max(y(0)-y(val),0.5),fill,rx:4},svg);
+      if(y(0)-y(val)>4) el("rect",{x,y:y(val)+4,width:bw,height:y(0)-y(val)-4,fill},svg).style.pointerEvents="none";
+      let extra=""; if(k==="回す・ズーム") extra=`<br>${brName("うち回す").trim()}：${lab(isT?v.br.t["うち回す"]:v.br.n["うち回す"])}<br>${brName("うちズーム").trim()}：${lab(isT?v.br.t["うちズーム"]:v.br.n["うちズーム"])}`;
+      hover(r,`<b>${nm("method",ms[i])}</b><br>${brName(k)}：${lab(val)}${extra}`);
+      el("text",{x:x+bw/2,y:y(val)-7,"text-anchor":"middle",class:"val num"},svg).textContent=lab(val);
+      el("text",{x:x+bw/2,y:H-22,"text-anchor":"middle",style:`font-size:${ks.length>4?10.5:11.5}px`},svg).textContent=brName(k);
+    });
+  });
+}
+
 // ④ 時系列
 function timeline(){
   if(sel.view==="平均") return empty("g4",L().t4avg);
@@ -1337,6 +1570,16 @@ function table(){
   const per=vals.map(v=>v?perOpValues(v):null);
   rows.push(["__group__"+T.perGroup]);
   K.slice(0,3).forEach((k,j)=>rows.push([nm("cat",k),...per.map(p=>p? (p[j]==null?"—":p[j].toFixed(1)+" "+T.sec) : "—")]));
+  if(sel.part==="全体" && vals.some(v=>v&&v.br)){
+    rows.push(["__group__"+T.brGroup]);
+    const bc=(v,f)=>v&&v.br?f(v.br):"—";
+    for(const k of ["回す・ズーム","うち回す","うちズーム","平行移動","選択"]){
+      rows.push([T.timeOf(brName(k).trim()),...vals.map(v=>bc(v,b=>fmt(b.t[k])))]);
+      rows.push([T.numOf(brName(k).trim()),...vals.map(v=>bc(v,b=>fmtN(b.n[k])))]);
+    }
+    rows.push([T.numOf(brName("切り替え・整理")),...vals.map(v=>bc(v,b=>fmtN(b.n["切り替え・整理"])))]);
+    rows.push([T.timeOf(brName("操作の合間")),...vals.map(v=>bc(v,b=>fmt(b.t["操作の合間"])))]);
+  }
   rows.push(["__group__"+(lang==="en"?"Quality and others":"品質・そのほか")]);
   rows.push([T.undo,...vals.map(v=>cell(v,v=>fmtN(v.undo)))],[T.faces,...vals.map(v=>cell(v,v=>Math.round(v.faces)))],
     [T.height,...vals.map(v=>cell(v,v=>v.height.toFixed(1)+" mm"))],[T.diam,...vals.map(v=>cell(v,v=>v.diameter.toFixed(1)+" mm"))],
@@ -1350,7 +1593,7 @@ function table(){
 function others(){
   const ms=methods(); const vals=ms.map(m=>pick(m)); const counts={}; let anyLog=false;
   vals.forEach((v,i)=>{ if(!v) return; for(const r of v.recs){ const log=store.logs[r.logKey]; if(!log) continue; anyLog=true;
-    for(const e of log){ if(e["区分"]!=="その他") continue; if(sel.part!=="全体" && e["作業部分"]!==sel.part) continue;
+    for(const e of log){ if(e["区分"]!=="その他" || e["操作ID"]==="視点の操作") continue; if(sel.part!=="全体" && e["作業部分"]!==sel.part) continue;
       const name = lang==="en" ? (e["操作(英語)"]||e["操作ID"]||e["操作"]) : e["操作"];
       (counts[name] ||= ms.map(()=>0))[i]+=1; } } });
   document.getElementById("osub").textContent = L().othd + (sel.view==="平均"?L().sum:` (${L().trial(sel.view)})`);
@@ -1371,7 +1614,8 @@ function buildAll(){
   cardPill("o1","other1",[[false,L().hideOther],[true,L().showOther]]);
   cardPill("o2","other2",[[false,L().hideOther],[true,L().showOther]]);
   cardPill("o3","tab3",[["all",L().tabAll],["other",L().tabOther]]);
-  byType("g1","min",sel.other1); byType("g2","count",sel.other2); totals(); timeline(); table(); others();
+  cardPill("o5","tab5",[["time",L().tabTime],["count",L().tabCount]]);
+  byType("g1","min",sel.other1); byType("g2","count",sel.other2); totals(); breakdown(); timeline(); table(); others();
 }
 document.getElementById("lang").addEventListener("click",e=>{ const l=e.target.dataset.l; if(!l) return; lang=l; try{localStorage.setItem("mslog_lang",l);}catch(err){} buildAll(); });
 
@@ -1514,6 +1758,14 @@ class MSLOG_PT_panel(bpy.types.Panel):
                 grid.label(text=c)
                 grid.label(text=_mmss(t[c]))
                 grid.label(text=f"{n[c]}回")
+            br = _breakdown(S.events, S.views + ([{"start": S.view_seg["start"], "end": S.view_seg["last"],
+                            "kind": S.view_seg["kind"], "part": S.view_seg["part"]}] if S.view_seg else []), total)
+            sub = box.column(align=True)
+            sub.scale_y = 0.85
+            for label, key in ((VIEWZ, VIEWZ), (PAN, PAN), (SELECT, SELECT)):
+                sub.label(text=f"   └ {label}  {_mmss(br[f'{key}の時間(秒)'])}  {br[f'{key}の回数']}回")
+            sub.label(text=f"   └ {SWITCH}  {br[f'{SWITCH}の回数']}回")
+            sub.label(text=f"   └ {GAP}  {_mmss(br[f'{GAP}の時間(秒)'])}")
             box.label(text=f"取り消し  {S.undo}回")
             layout.operator("mslog.stop", icon="SNAP_FACE")
         else:

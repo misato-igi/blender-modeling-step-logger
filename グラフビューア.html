@@ -82,6 +82,7 @@ body.dragging .viz-root{outline:2px dashed var(--olive);outline-offset:-10px}
 .note{font-size:11.5px;color:var(--ink-3);margin:10px 0 0}
 tr.group td{color:var(--ink);font-weight:700;padding-top:16px;border-bottom:1px solid var(--line)}
 .empty{color:var(--ink-3);font-size:13px;padding:28px 0;text-align:center}
+:root{--b1:#a9a69c;--hat1:#e9e7e1;--hat2:#b5b2a8}
 svg text{fill:var(--ink-3);font-size:11.5px;font-family:inherit}
 svg .val{fill:var(--ink);font-size:12px;font-weight:700}
 svg .cat{fill:var(--ink);font-size:12.5px;font-weight:700}
@@ -120,7 +121,8 @@ td.k{color:var(--ink-2)}
   <div class="card wide"><div class="head"><div><div class="no">01</div><h2 data-t="g1"></h2><p class="desc" data-t="g1d"></p></div><span class="pill sm" id="o1"></span></div><div id="g1"></div></div>
   <div class="card wide"><div class="head"><div><div class="no">02</div><h2 data-t="g2"></h2><p class="desc" data-t="g2d"></p></div><span class="pill sm" id="o2"></span></div><div id="g2"></div></div>
   <div class="card wide"><div class="head"><div><div class="no">03</div><h2 data-t="g3"></h2><p class="desc" id="s3"></p></div><span class="pill sm" id="o3"></span></div><div id="g3"></div></div>
-  <div class="card wide"><div class="no">04</div><h2 data-t="g4"></h2><p class="desc" data-t="g4d"></p><div id="g4"></div></div>
+  <div class="card wide"><div class="head"><div><div class="no">04</div><h2 data-t="g5"></h2><p class="desc" id="s5"></p></div><span class="pill sm" id="o5"></span></div><div id="g5"></div><p class="note" id="n5"></p></div>
+  <div class="card wide"><div class="no">05</div><h2 data-t="g4"></h2><p class="desc" data-t="g4d"></p><div id="g4"></div></div>
   <div class="card wide"><h2 data-t="tbl"></h2><div class="tbl num" id="tbl"></div></div>
   <div class="card wide"><h2 data-t="oth"></h2><p class="desc" id="osub"></p><div class="tbl num" id="other"></div></div>
 </div>
@@ -138,6 +140,10 @@ const I18N = {
     g3:"合計時間の比較", g3all:"棒の高さ＝制作時間の合計（分）。色は作業の種類の内訳", g3oth:"棒の高さ＝3種類（形を変える・面を増やす・滑らかにする）の時間の合計（分）。その他は含まない",
     showOther:"その他も表示", hideOther:"3種類だけ", tabAll:"全体", tabOther:"3種類の合計",
     perGroup:"1回あたりの時間（目安）", perNote:"※ 1回あたりの時間＝時間 ÷ 回数。押した瞬間に終わって数字も直していない操作（0秒）は除いています。操作によって1回の重さが違うため、手法どうしの比較ではなく、同じ人の慣れや初心者とプロの差を見る目安です。", g4:"時系列", g4d:"制作の始めから終わりまで、どの種類の操作をしていたか（横軸：分）",
+    g5:"「その他」の内訳", g5t:"「その他」の時間を、何に使っていたかで分ける（縦の目盛りは3つの手法で共通・分）", g5n:"「その他」に入った操作の回数（縦の目盛りは3つの手法で共通・回）",
+    n5t:"斜線の「操作の合間」は、制作時間から測れた時間（3種類・回す・ズーム・平行移動・選択）を引いた残りです。切り替え・整理と取り消しは一瞬で終わるため、時間には出さず「回数」で表示します。",
+    n5n:"回す・ズームと平行移動は、0.5秒以内の続けての動きを1回として数えます。", tabTime:"時間", tabCount:"回数",
+    noBr:"内訳なし（v2.1より前の記録）", brPart:"内訳は、上の「部分」で「全体」を選んだときに表示されます", brGroup:"「その他」の内訳",
     tbl:"数字の表", oth:"「その他」に入った操作", othd:"区分の入れ間違いがないかの確認用", sum:"（記録の合計）",
     part:"部分", view:"表示", kind:"①②に出す種類", author:"制作者", avg:"平均", trial:n=>`試行${n}`,
     all:"すべて", three:"3種類だけ", h1all:"棒の高さ＝制作時間の合計（分）", h2all:"棒の高さ＝操作回数の合計（回）",
@@ -154,6 +160,10 @@ const I18N = {
     g3:"Total time comparison", g3all:"Bar height = total production time (min), colored by operation type", g3oth:"Bar height = total time of the three operation types (min), excluding Other",
     showOther:"Include Other", hideOther:"Three types", tabAll:"Overall", tabOther:"Three types",
     perGroup:"Time per operation (reference)", perNote:"* Time per operation = time ÷ count, excluding instant operations with no value edits (0 s). Because operations differ in weight, use this to compare a person’s proficiency (e.g., novice vs. expert) rather than methods.", g4:"Timeline", g4d:"Which type of operation was performed from start to finish (x-axis: min)",
+    g5:"Breakdown of “Other”", g5t:"What the “Other” time was spent on (shared y-axis across methods, min)", g5n:"Number of “Other” operations by kind (shared y-axis)",
+    n5t:"The hatched “Between operations” bar is the remainder: production time minus measured time (three types, orbit & zoom, pan, select). Mode & cleanup and undo are instant, so they are shown as counts only.",
+    n5n:"For orbit & zoom and pan, consecutive movements within 0.5 s count as one.", tabTime:"Time", tabCount:"Count",
+    noBr:"No breakdown (recorded before v2.1)", brPart:"The breakdown is shown when “Part” is set to Overall", brGroup:"Breakdown of “Other”",
     tbl:"Data table", oth:"Operations classified as “Other”", othd:"For checking the classification", sum:" (total of records)",
     part:"Part", view:"View", kind:"Types in 01–02", author:"Modeler", avg:"Average", trial:n=>`Trial ${n}`,
     all:"All", three:"Three types", h1all:"Bar height = total production time (min)", h2all:"Bar height = total number of operations",
@@ -169,6 +179,7 @@ const NAMES = {
   method:{ "①円から押し出し":"① Extrude & Solidify", "②回転体":"② Spin", "③円柱をくぼませる":"③ Inset & Extrude", "その他":"Other" },
   cat:{ "形を変える":"Transform", "面を増やす":"Add Geometry", "滑らかにする":"Smooth", "その他":"Other" },
   part:{ "全体":"Overall", "本体":"Body", "取手":"Handle", "つなぎ・全体":"Joining" },
+  br:{ "回す・ズーム":"Orbit & Zoom", "うち回す":"  of which orbit", "うちズーム":"  of which zoom", "平行移動":"Pan", "選択":"Select", "切り替え・整理":"Mode & Cleanup", "取り消し":"Undo", "操作の合間":"Between operations" },
 };
 let lang = "ja";
 try { lang = localStorage.getItem("mslog_lang") || "ja"; } catch(e){}
@@ -212,6 +223,11 @@ function addFolder(summaryText, logs, folder){
     const rec = { key, date:r["記録日時"], author:r["制作者"]||"—", method:r["手法"]||"その他", trial:parseInt(r["試行番号"])||0,
       use:!excluded(r["グラフに使う"]), undo:num(r["取り消し回数"]), faces:r["面数"], islands:r["部品の数"], height:r["高さ(mm)"], diameter:r["直径(mm)"],
       logKey: folder+"/"+(r["操作ログファイル"]||"").normalize("NFC"), parts:{} };
+    rec.br = (r["回す・ズームの時間(秒)"]??"")!=="" ? {
+      t:{ "回す・ズーム":num(r["回す・ズームの時間(秒)"]), "うち回す":num(r["うち回すの時間(秒)"]), "うちズーム":num(r["うちズームの時間(秒)"]),
+          "平行移動":num(r["平行移動の時間(秒)"]), "選択":num(r["選択の時間(秒)"]), "操作の合間":num(r["操作の合間の時間(秒)"]) },
+      n:{ "回す・ズーム":num(r["回す・ズームの回数"]), "うち回す":num(r["うち回すの回数"]), "うちズーム":num(r["うちズームの回数"]),
+          "平行移動":num(r["平行移動の回数"]), "選択":num(r["選択の回数"]), "切り替え・整理":num(r["切り替え・整理の回数"]), "取り消し":num(r["取り消し回数"]) } } : null;
     rec.parts["全体"] = { time:num(r["制作時間(秒)"]), t:K.map(k=>num(r[k+"の時間(秒)"])), n:K.map(k=>num(r[k+"の回数"])) };
     for(const p of PARTS.slice(1)) rec.parts[p] = { time:num(r[p+"の時間(秒)"]), t:K.map(k=>num(r[p+"_"+k+"の時間(秒)"])), n:K.map(k=>num(r[p+"_"+k+"の回数"])) };
     const i = store.recs.findIndex(x=>x.key===key);
@@ -257,7 +273,7 @@ document.addEventListener("drop",async e=>{
 document.getElementById("pick").addEventListener("change",e=>loadFiles([...e.target.files]));
 
 // ---------------------------------------------------------------- 切り替え
-const sel = { part:"全体", view:"平均", author:null, other1:false, other2:false, tab3:"all" };
+const sel = { part:"全体", view:"平均", author:null, other1:false, other2:false, tab3:"all", tab5:"time" };
 function pill(label, key, options){
   const wrap=document.createElement("div"); wrap.className="f";
   wrap.innerHTML=`<span class="lab">${label}</span>`;
@@ -290,12 +306,14 @@ function pick(method){
   if(sel.view==="平均"){
     if(!rs.length) return null;
     const avg=f=>rs.reduce((s,r)=>s+f(r),0)/rs.length;
-    return { n:rs.length, recs:rs, time:avg(r=>r.parts[p].time), t:K.map((_,i)=>avg(r=>r.parts[p].t[i])), c:K.map((_,i)=>avg(r=>r.parts[p].n[i])),
+    const withBr=rs.filter(r=>r.br); let br=null;
+    if(withBr.length){ br={t:{},n:{}}; for(const side of ["t","n"]) for(const k of Object.keys(withBr[0].br[side])) br[side][k]=withBr.reduce((s,r)=>s+r.br[side][k],0)/withBr.length; }
+    return { br, n:rs.length, recs:rs, time:avg(r=>r.parts[p].time), t:K.map((_,i)=>avg(r=>r.parts[p].t[i])), c:K.map((_,i)=>avg(r=>r.parts[p].n[i])),
       undo:avg(r=>r.undo), faces:avg(r=>num(r.faces)), islands:avg(r=>num(r.islands)), height:avg(r=>num(r.height)), diameter:avg(r=>num(r.diameter)) };
   }
   const r=rs.filter(r=>r.trial===sel.view).sort((x,y)=>String(y.date).localeCompare(String(x.date)))[0]; if(!r) return null;
   const q=r.parts[p];
-  return { n:1, recs:[r], rec:r, time:q.time, t:q.t, c:q.n, undo:r.undo, faces:num(r.faces), islands:num(r.islands), height:num(r.height), diameter:num(r.diameter) };
+  return { br:r.br, n:1, recs:[r], rec:r, time:q.time, t:q.t, c:q.n, undo:r.undo, faces:num(r.faces), islands:num(r.islands), height:num(r.height), diameter:num(r.diameter) };
 }
 
 // ---------------------------------------------------------------- 描画の道具
@@ -410,6 +428,50 @@ function perOpValues(v){
   return [0,1,2].map(k=>v.c[k]>0? v.t[k]/v.c[k] : null);
 }
 
+// 04 「その他」の内訳
+const BR_T = ["回す・ズーム","平行移動","選択","操作の合間"];
+const BR_N = ["回す・ズーム","平行移動","選択","切り替え・整理","取り消し"];
+const brName = k => lang==="en" ? NAMES.br[k] : k;
+function breakdown(){
+  const id="g5", isT = sel.tab5==="time";
+  document.getElementById("s5").textContent = isT? L().g5t : L().g5n;
+  document.getElementById("n5").textContent = isT? L().n5t : L().n5n;
+  if(sel.part!=="全体") return empty(id,L().brPart);
+  const ms=methods(); const vals=ms.map(m=>pick(m));
+  if(vals.every(v=>!v)) return empty(id,L().noRec);
+  const ks = isT? BR_T : BR_N;
+  const get=(v,k)=> isT? v.br.t[k] : v.br.n[k];
+  const maxRaw=Math.max(isT?60:5, ...vals.filter(v=>v&&v.br).flatMap(v=>ks.map(k=>get(v,k))));
+  const step=isT? Math.max(60,niceStep(maxRaw/60,4)*60) : niceStep(maxRaw,4);
+  const max=Math.ceil(maxRaw*1.12/step)*step;
+  const W=1100,H=300,Lp=40,B=44,top=40; const box=document.getElementById(id); box.innerHTML="";
+  const svg=el("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",role:"img"},box);
+  const defs=el("defs",{},svg); const pat=el("pattern",{id:"hat5",width:7,height:7,patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)"},defs);
+  el("rect",{width:7,height:7,fill:"var(--hat1)"},pat); el("line",{x1:0,y1:0,x2:0,y2:7,stroke:"var(--hat2)","stroke-width":3},pat);
+  const y=v=>top+(H-top-B)*(1-v/max);
+  const pw=(W-Lp)/ms.length, gap=28;
+  for(let v=0;v<=max+1e-9;v+=step){
+    el("text",{x:Lp-8,y:y(v)+4,"text-anchor":"end",class:"num"},svg).textContent=isT?Math.round(v/60*10)/10:Math.round(v*10)/10;
+    ms.forEach((_,i)=>el("line",{x1:Lp+i*pw+(i?gap/2:0),x2:Lp+(i+1)*pw-gap/2,y1:y(v),y2:y(v),stroke:v===0?"var(--line)":"var(--grid)"},svg));
+  }
+  const lab = isT?fmt:fmtN;
+  vals.forEach((v,i)=>{
+    const x0=Lp+i*pw+(i?gap/2:0), w=pw-gap/2-(i?gap/2:0);
+    el("text",{x:x0+w/2,y:16,"text-anchor":"middle",class:"cat"},svg).textContent=nm("method",ms[i]);
+    if(!v){ el("text",{x:x0+w/2,y:y(0)-10,"text-anchor":"middle"},svg).textContent=L().none; return; }
+    if(!v.br){ el("text",{x:x0+w/2,y:y(0)-10,"text-anchor":"middle"},svg).textContent=L().noBr; return; }
+    const slot=w/ks.length, bw=Math.min(54,slot*0.6);
+    ks.forEach((k,j)=>{ const val=get(v,k), x=x0+j*slot+(slot-bw)/2, fill=(isT&&k==="操作の合間")?"url(#hat5)":"var(--b1)";
+      const r=el("rect",{x,y:y(val),width:bw,height:Math.max(y(0)-y(val),0.5),fill,rx:4},svg);
+      if(y(0)-y(val)>4) el("rect",{x,y:y(val)+4,width:bw,height:y(0)-y(val)-4,fill},svg).style.pointerEvents="none";
+      let extra=""; if(k==="回す・ズーム") extra=`<br>${brName("うち回す").trim()}：${lab(isT?v.br.t["うち回す"]:v.br.n["うち回す"])}<br>${brName("うちズーム").trim()}：${lab(isT?v.br.t["うちズーム"]:v.br.n["うちズーム"])}`;
+      hover(r,`<b>${nm("method",ms[i])}</b><br>${brName(k)}：${lab(val)}${extra}`);
+      el("text",{x:x+bw/2,y:y(val)-7,"text-anchor":"middle",class:"val num"},svg).textContent=lab(val);
+      el("text",{x:x+bw/2,y:H-22,"text-anchor":"middle",style:`font-size:${ks.length>4?10.5:11.5}px`},svg).textContent=brName(k);
+    });
+  });
+}
+
 // ④ 時系列
 function timeline(){
   if(sel.view==="平均") return empty("g4",L().t4avg);
@@ -450,6 +512,16 @@ function table(){
   const per=vals.map(v=>v?perOpValues(v):null);
   rows.push(["__group__"+T.perGroup]);
   K.slice(0,3).forEach((k,j)=>rows.push([nm("cat",k),...per.map(p=>p? (p[j]==null?"—":p[j].toFixed(1)+" "+T.sec) : "—")]));
+  if(sel.part==="全体" && vals.some(v=>v&&v.br)){
+    rows.push(["__group__"+T.brGroup]);
+    const bc=(v,f)=>v&&v.br?f(v.br):"—";
+    for(const k of ["回す・ズーム","うち回す","うちズーム","平行移動","選択"]){
+      rows.push([T.timeOf(brName(k).trim()),...vals.map(v=>bc(v,b=>fmt(b.t[k])))]);
+      rows.push([T.numOf(brName(k).trim()),...vals.map(v=>bc(v,b=>fmtN(b.n[k])))]);
+    }
+    rows.push([T.numOf(brName("切り替え・整理")),...vals.map(v=>bc(v,b=>fmtN(b.n["切り替え・整理"])))]);
+    rows.push([T.timeOf(brName("操作の合間")),...vals.map(v=>bc(v,b=>fmt(b.t["操作の合間"])))]);
+  }
   rows.push(["__group__"+(lang==="en"?"Quality and others":"品質・そのほか")]);
   rows.push([T.undo,...vals.map(v=>cell(v,v=>fmtN(v.undo)))],[T.faces,...vals.map(v=>cell(v,v=>Math.round(v.faces)))],
     [T.height,...vals.map(v=>cell(v,v=>v.height.toFixed(1)+" mm"))],[T.diam,...vals.map(v=>cell(v,v=>v.diameter.toFixed(1)+" mm"))],
@@ -463,7 +535,7 @@ function table(){
 function others(){
   const ms=methods(); const vals=ms.map(m=>pick(m)); const counts={}; let anyLog=false;
   vals.forEach((v,i)=>{ if(!v) return; for(const r of v.recs){ const log=store.logs[r.logKey]; if(!log) continue; anyLog=true;
-    for(const e of log){ if(e["区分"]!=="その他") continue; if(sel.part!=="全体" && e["作業部分"]!==sel.part) continue;
+    for(const e of log){ if(e["区分"]!=="その他" || e["操作ID"]==="視点の操作") continue; if(sel.part!=="全体" && e["作業部分"]!==sel.part) continue;
       const name = lang==="en" ? (e["操作(英語)"]||e["操作ID"]||e["操作"]) : e["操作"];
       (counts[name] ||= ms.map(()=>0))[i]+=1; } } });
   document.getElementById("osub").textContent = L().othd + (sel.view==="平均"?L().sum:` (${L().trial(sel.view)})`);
@@ -484,7 +556,8 @@ function buildAll(){
   cardPill("o1","other1",[[false,L().hideOther],[true,L().showOther]]);
   cardPill("o2","other2",[[false,L().hideOther],[true,L().showOther]]);
   cardPill("o3","tab3",[["all",L().tabAll],["other",L().tabOther]]);
-  byType("g1","min",sel.other1); byType("g2","count",sel.other2); totals(); timeline(); table(); others();
+  cardPill("o5","tab5",[["time",L().tabTime],["count",L().tabCount]]);
+  byType("g1","min",sel.other1); byType("g2","count",sel.other2); totals(); breakdown(); timeline(); table(); others();
 }
 document.getElementById("lang").addEventListener("click",e=>{ const l=e.target.dataset.l; if(!l) return; lang=l; try{localStorage.setItem("mslog_lang",l);}catch(err){} buildAll(); });
 
